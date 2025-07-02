@@ -1129,6 +1129,8 @@ class BardBot(commands.Bot):
 if __name__ == "__main__":
     if DISCORD_TOKEN:
         bot = BardBot()
+        from webserver import keep_alive
+        keep_alive()
         bot.run(DISCORD_TOKEN)
     else:
         print("Липсва DISCORD_TOKEN!")

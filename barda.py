@@ -1153,9 +1153,9 @@ if __name__ == "__main__":
 
     if DISCORD_TOKEN:
         bot = BardBot()
-        # Ако използвате replit или подобна услуга, оставете keep_alive()
-        # from webserver import keep_alive
-        # keep_alive()
+     
+        from webserver import keep_alive
+        keep_alive()
         bot.run(DISCORD_TOKEN)
     else:
         print("Липсва DISCORD_TOKEN!")

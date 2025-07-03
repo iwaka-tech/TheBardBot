@@ -339,29 +339,38 @@ class BardBot(commands.Bot):
         print("Готов за истории, информация и музика! 🎭📚🎵")
         print("------")
 
+    # --- КОРЕКЦИЯ НА ЛОГИКАТА ---
+    # Старият on_message метод беше заменен с нов, по-стабилен и правилен.
     async def on_message(self, message: discord.Message):
-        # Винаги игнорирай съобщения от ботове
+        """
+        Обработва всички съобщения. Тази функция е ключова за правилната работа на бота.
+        Логиката е преструктурирана, за да се избегнат конфликти между командите и AI чата.
+        """
+        # 1. Игнорираме съобщения от ботове, за да избегнем безкрайни цикли.
         if message.author.bot:
             return
 
-        # 1. Първо и най-важно: Провери дали съобщението е КОМАНДА
-        if message.content.startswith('!'):
-            await self.process_commands(message)
-            return  # Спри обработката тук, за да не се задейства AI логиката
-
-        # 2. Ако НЕ е команда, провери дали е MENTION
-        if self.user and self.user.mentioned_in(message):
-            # Добави съобщението към контекста, ПРЕДИ да генерираш отговор
-            await self.context_manager.add_message(
-                message.channel.id, message.author.display_name, message.content
-            )
-            await self.handle_mention(message)
-            return  # Спри обработката тук
-
-        # 3. Ако не е нито команда, нито mention, значи е обикновено съобщение
+        # 2. Добавяме всяко съобщение от потребител към контекста на разговора.
+        # Това се случва преди каквато и да е друга обработка.
         await self.context_manager.add_message(
             message.channel.id, message.author.display_name, message.content
         )
+
+        # 3. Проверяваме дали съобщението е mention към бота и НЕ Е команда.
+        # Това е тригерът за AI асистента.
+        # `message.content.strip().startswith('!')` гарантира, че AI-ът няма да отговори на команда.
+        if self.user and self.user.mentioned_in(message) and not message.content.strip().startswith(self.command_prefix):
+            await self.handle_mention(message)
+            # След като AI-ът е отговорил, спираме по-нататъшната обработка на това съобщение.
+            return
+
+        # 4. Накрая, ВИНАГИ се опитваме да обработим съобщението като команда.
+        # Функцията `process_commands` е част от discord.py и сама проверява дали
+        # съобщението започва с префикса ('!') и дали съответства на някоя от дефинираните команди.
+        # Ако не е команда, функцията просто няма да направи нищо.
+        # Това е правилният начин, който гарантира, че командите винаги ще работят.
+        await self.process_commands(message)
+
     async def handle_mention(self, message: discord.Message):
         user_id = message.author.id
         current_time = datetime.now()
@@ -380,6 +389,8 @@ class BardBot(commands.Bot):
                 user_prompt = message.content.strip()
 
             if not user_prompt:
+                # Отговаряме, ако потребителят само ни е споменал без въпрос
+                await message.reply("На твое разположение, болярино! Кажи как да помогна? 📜")
                 return
 
             print(f"Получен въпрос от {message.author.name}: '{user_prompt}'")
@@ -1102,8 +1113,12 @@ class BardBot(commands.Bot):
         await self._handle_reaction(payload, add_role=False)
 
     async def on_command_error(self, ctx: commands.Context, error):
+
         """Обработва грешки при команди."""
         if isinstance(error, commands.CommandNotFound):
+            # Вместо да игнорираме, можем да логваме или дори да отговаряме
+            print(f"Непозната команда: {ctx.message.content}")
+            # Опционално: await ctx.send(f"❌ Непозната команда. Използвай `!help` за списък с команди.")
             return
         elif isinstance(error, commands.MissingRequiredArgument):
             await ctx.send(f"❌ Липсва задължителен аргумент: {error.param}")
@@ -1111,7 +1126,8 @@ class BardBot(commands.Bot):
             await ctx.send("❌ Нямаш права да използваш тази команда!")
         else:
             print(f"Грешка в команда {ctx.command}: {error}")
-
+            # За дебъгване можете временно да добавите:
+            await ctx.send(f"❌ Грешка: {str(error)}")
     async def load_reaction_messages(self):
         try:
             with open('reaction_messages.json', 'r', encoding='utf-8') as f:
@@ -1132,11 +1148,14 @@ class BardBot(commands.Bot):
             await self.http_session.close()
 
 # --- 5. Стартиране на бота ---
+# from webserver import keep_alive # Уверете се, че този файл съществува, ако го използвате
 if __name__ == "__main__":
+
     if DISCORD_TOKEN:
         bot = BardBot()
-        from webserver import keep_alive
-        keep_alive()
+        # Ако използвате replit или подобна услуга, оставете keep_alive()
+        # from webserver import keep_alive
+        # keep_alive()
         bot.run(DISCORD_TOKEN)
     else:
         print("Липсва DISCORD_TOKEN!")

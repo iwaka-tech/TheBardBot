@@ -339,7 +339,7 @@ class BardBot(commands.Bot):
         print("Готов за истории, информация и музика! 🎭📚🎵")
         print("------")
 
-       async def on_message(self, message: discord.Message):
+    async def on_message(self, message: discord.Message):
         # Винаги игнорирай съобщения от ботове
         if message.author.bot:
             return

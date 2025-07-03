@@ -339,23 +339,29 @@ class BardBot(commands.Bot):
         print("Готов за истории, информация и музика! 🎭📚🎵")
         print("------")
 
-    async def on_message(self, message: discord.Message):
+       async def on_message(self, message: discord.Message):
+        # Винаги игнорирай съобщения от ботове
         if message.author.bot:
             return
 
-        if not message.content.startswith('!'):
+        # 1. Първо и най-важно: Провери дали съобщението е КОМАНДА
+        if message.content.startswith('!'):
+            await self.process_commands(message)
+            return  # Спри обработката тук, за да не се задейства AI логиката
+
+        # 2. Ако НЕ е команда, провери дали е MENTION
+        if self.user and self.user.mentioned_in(message):
+            # Добави съобщението към контекста, ПРЕДИ да генерираш отговор
             await self.context_manager.add_message(
-                message.channel.id,
-                message.author.display_name,
-                message.content
+                message.channel.id, message.author.display_name, message.content
             )
-
-        if self.user and self.user.mentioned_in(message) and not message.content.startswith('!'):
             await self.handle_mention(message)
-            return
+            return  # Спри обработката тук
 
-        await self.process_commands(message)
-
+        # 3. Ако не е нито команда, нито mention, значи е обикновено съобщение
+        await self.context_manager.add_message(
+            message.channel.id, message.author.display_name, message.content
+        )
     async def handle_mention(self, message: discord.Message):
         user_id = message.author.id
         current_time = datetime.now()

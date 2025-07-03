@@ -76,6 +76,7 @@ ffmpeg_options = {
 
 ytdl = yt_dlp.YoutubeDL(ytdl_format_options)
 
+
 # --- 2. Музикални класове ---
 
 class YTDLSource(discord.PCMVolumeTransformer):
@@ -129,6 +130,7 @@ class YTDLSource(discord.PCMVolumeTransformer):
         entry = data['entries'][0]
         return entry.get('webpage_url') or entry.get('url') or f"https://www.youtube.com/watch?v={entry.get('id')}"
 
+
 class MusicQueue:
     def __init__(self):
         self.queue: list = []
@@ -162,6 +164,7 @@ class MusicQueue:
             return self.queue.pop(index)
         return None
 
+
 # --- 3. Класове за управление ---
 
 class ConversationContext:
@@ -183,7 +186,7 @@ class ConversationContext:
             })
             if len(self.conversations[channel_id]) > self.max_messages:
                 self.conversations[channel_id] = self.conversations[
-                    channel_id][-self.max_messages:]
+                                                     channel_id][-self.max_messages:]
 
     async def get_context(self, channel_id):
         async with self.data_lock:
@@ -220,12 +223,13 @@ class ConversationContext:
                     channel_id
                     for channel_id, messages in self.conversations.items()
                     if messages and
-                    (current_time -
-                     max(messages, key=lambda x: x['timestamp'])['timestamp']
-                     ).total_seconds() > self.context_timeout
+                       (current_time -
+                        max(messages, key=lambda x: x['timestamp'])['timestamp']
+                        ).total_seconds() > self.context_timeout
                 ]
                 for channel_id in channels_to_remove:
                     del self.conversations[channel_id]
+
 
 class RoleConfigManager:
     def __init__(self, config_file="roles_config.json"):
@@ -266,7 +270,7 @@ class RoleConfigManager:
             "embed_settings": {
                 "title": "🎭 Избери си Роля 🎭",
                 "description":
-                "Реагирай с емоджи, за да получиш съответната роля:",
+                    "Реагирай с емоджи, за да получиш съответната роля:",
                 "color": "0x00ff00"
             }
         }
@@ -302,6 +306,7 @@ class RoleConfigManager:
             return True
         return False
 
+
 # --- 4. Дефиниция на класа на бота ---
 
 class BardBot(commands.Bot):
@@ -314,7 +319,8 @@ class BardBot(commands.Bot):
         intents.members = True
         intents.voice_states = True
 
-        super().__init__(command_prefix='!',
+        # Позволяваме на бота да бъде извикван с префикс '!' или чрез споменаване
+        super().__init__(command_prefix=commands.when_mentioned_or('!'),
                          intents=intents,
                          help_command=None)
         self.name = "Бардът"
@@ -339,37 +345,39 @@ class BardBot(commands.Bot):
         print("Готов за истории, информация и музика! 🎭📚🎵")
         print("------")
 
-    # --- КОРЕКЦИЯ НА ЛОГИКАТА ---
-    # Старият on_message метод беше заменен с нов, по-стабилен и правилен.
+    # =======================================================================================
+    # === КОРЕНИЯТ ПРОБЛЕМ И НЕГОВОТО ОКОНЧАТЕЛНО РЕШЕНИЕ СА В ТОЗИ МЕТОД ===
+    # =======================================================================================
     async def on_message(self, message: discord.Message):
         """
-        Обработва всички съобщения. Тази функция е ключова за правилната работа на бота.
-        Логиката е преструктурирана, за да се избегнат конфликти между командите и AI чата.
+        Обработва всички съобщения с правилния ред на приоритет.
+        Тази нова имплементация решава конфликта между команди и AI чат.
         """
-        # 1. Игнорираме съобщения от ботове, за да избегнем безкрайни цикли.
+        # 1. Винаги игнорираме съобщения от ботове, включително и от самия себе си.
         if message.author.bot:
             return
 
-        # 2. Добавяме всяко съобщение от потребител към контекста на разговора.
-        # Това се случва преди каквато и да е друга обработка.
+        # 2. Добавяме ВСЯКО потребителско съобщение към контекста на разговора.
+        # Това е важно, за да може AI-ът да следи нишката на разговора.
         await self.context_manager.add_message(
             message.channel.id, message.author.display_name, message.content
         )
 
-        # 3. Проверяваме дали съобщението е mention към бота и НЕ Е команда.
-        # Това е тригерът за AI асистента.
-        # `message.content.strip().startswith('!')` гарантира, че AI-ът няма да отговори на команда.
-        if self.user and self.user.mentioned_in(message) and not message.content.strip().startswith(self.command_prefix):
-            await self.handle_mention(message)
-            # След като AI-ът е отговорил, спираме по-нататъшната обработка на това съобщение.
-            return
-
-        # 4. Накрая, ВИНАГИ се опитваме да обработим съобщението като команда.
-        # Функцията `process_commands` е част от discord.py и сама проверява дали
-        # съобщението започва с префикса ('!') и дали съответства на някоя от дефинираните команди.
-        # Ако не е команда, функцията просто няма да направи нищо.
-        # Това е правилният начин, който гарантира, че командите винаги ще работят.
+        # 3. ПЪРВО и най-важно: Оставяме библиотеката да обработи командите.
+        # `process_commands` е достатъчно интелигентна, за да разпознае както `!help`,
+        # така и `@Бардът help` (или `@Бардът !help`).
         await self.process_commands(message)
+
+        # 4. Проверяваме дали току-що изпълнената команда е била валидна.
+        # `get_context` ни дава информация за съобщението.
+        ctx = await self.get_context(message)
+
+        # 5. Задействаме AI логиката САМО АКО са изпълнени ДВЕ условия:
+        #    а) Ботът е бил споменат в съобщението.
+        #    б) Съобщението НЕ Е било валидна команда (`ctx.valid` е False).
+        # Това е ключовата проверка, която предотвратява AI-ът да отговаря на команди.
+        if self.user and self.user.mentioned_in(message) and not ctx.valid:
+            await self.handle_mention(message)
 
     async def handle_mention(self, message: discord.Message):
         user_id = message.author.id
@@ -384,16 +392,17 @@ class BardBot(commands.Bot):
 
         async with message.channel.typing():
             if self.user:
+                # Почистваме споменаването, за да остане само чистият въпрос
                 user_prompt = re.sub(f'<@!?{self.user.id}>', '', message.content).strip()
             else:
                 user_prompt = message.content.strip()
 
             if not user_prompt:
-                # Отговаряме, ако потребителят само ни е споменал без въпрос
+                # Ако потребителят само е споменал бота без въпрос
                 await message.reply("На твое разположение, болярино! Кажи как да помогна? 📜")
                 return
 
-            print(f"Получен въпрос от {message.author.name}: '{user_prompt}'")
+            print(f"Получен AI въпрос от {message.author.name}: '{user_prompt}'")
 
             try:
                 if await self.needs_internet_search(user_prompt):
@@ -521,7 +530,7 @@ class BardBot(commands.Bot):
             print(f"Грешка в AI отговор: {e}")
             return "Възникна грешка при генериране на отговор. Опитай пак! 🤖"
 
-    # --- Музикални команди ---
+    # --- Музикални команди (остават непроменени) ---
     @commands.command(name='join', aliases=['j'])
     async def join(self, ctx: commands.Context):
         """Присъединява бота към гласовия канал."""
@@ -818,7 +827,7 @@ class BardBot(commands.Bot):
         else:
             await ctx.send("В момента не свири музика! 🤷‍♂️")
 
-    # --- Команди за търсене ---
+    # --- Команди за търсене (остават непроменени) ---
     async def _perform_search_and_reply(self, ctx: commands.Context, query_type, query):
         """Помощен метод за команди за търсене."""
         async with ctx.typing():
@@ -913,7 +922,7 @@ class BardBot(commands.Bot):
             )
             await ctx.send(ai_response)
 
-    # --- Команди за контекст ---
+    # --- Команди за контекст (остават непроменени) ---
     @commands.command(name='clear_context')
     async def clear_context_cmd(self, ctx: commands.Context):
         """Изчиства контекста на разговора в този канал."""
@@ -934,7 +943,7 @@ class BardBot(commands.Bot):
         else:
             await ctx.send("Няма запазен контекст за този канал.")
 
-    # --- Команди за роли ---
+    # --- Команди за роли (остават непроменени) ---
     @commands.command(name='setup_roles')
     @commands.has_permissions(manage_roles=True)
     async def setup_roles(self, ctx: commands.Context):
@@ -1116,18 +1125,18 @@ class BardBot(commands.Bot):
 
         """Обработва грешки при команди."""
         if isinstance(error, commands.CommandNotFound):
-            # Вместо да игнорираме, можем да логваме или дори да отговаряме
+            # Тази грешка вече не трябва да задейства AI отговора,
+            # така че можем просто да я игнорираме, за да не спамим.
             print(f"Непозната команда: {ctx.message.content}")
-            # Опционално: await ctx.send(f"❌ Непозната команда. Използвай `!help` за списък с команди.")
             return
         elif isinstance(error, commands.MissingRequiredArgument):
-            await ctx.send(f"❌ Липсва задължителен аргумент: {error.param}")
+            await ctx.send(f"❌ Липсва задължителен аргумент: {error.param.name}")
         elif isinstance(error, commands.MissingPermissions):
             await ctx.send("❌ Нямаш права да използваш тази команда!")
         else:
             print(f"Грешка в команда {ctx.command}: {error}")
-            # За дебъгване можете временно да добавите:
-            await ctx.send(f"❌ Грешка: {str(error)}")
+            await ctx.send(f"❌ Възникна грешка при изпълнение на командата.")
+
     async def load_reaction_messages(self):
         try:
             with open('reaction_messages.json', 'r', encoding='utf-8') as f:
@@ -1146,15 +1155,15 @@ class BardBot(commands.Bot):
         await super().close()
         if self.http_session:
             await self.http_session.close()
-
 # --- 5. Стартиране на бота ---
 # from webserver import keep_alive # Уверете се, че този файл съществува, ако го използвате
 if __name__ == "__main__":
 
     if DISCORD_TOKEN:
         bot = BardBot()
-     
+
         from webserver import keep_alive
+
         keep_alive()
         bot.run(DISCORD_TOKEN)
     else:

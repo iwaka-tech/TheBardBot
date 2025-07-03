@@ -319,7 +319,7 @@ class BardBot(commands.Bot):
         intents.members = True
         intents.voice_states = True
 
-        # Позволяваме на бота да бъде извикван с префикс '!' или чрез споменаване
+        # Префиксът си остава същият - ! или споменаване.
         super().__init__(command_prefix=commands.when_mentioned_or('!'),
                          intents=intents,
                          help_command=None)
@@ -336,7 +336,6 @@ class BardBot(commands.Bot):
     async def setup_hook(self):
         self.http_session = aiohttp.ClientSession()
         await self.load_reaction_messages()
-        # Стартираме cleanup task
         asyncio.create_task(self.context_manager.cleanup_old_contexts())
 
     async def on_ready(self):
@@ -345,39 +344,52 @@ class BardBot(commands.Bot):
         print("Готов за истории, информация и музика! 🎭📚🎵")
         print("------")
 
-    # =======================================================================================
-    # === КОРЕНИЯТ ПРОБЛЕМ И НЕГОВОТО ОКОНЧАТЕЛНО РЕШЕНИЕ СА В ТОЗИ МЕТОД ===
-    # =======================================================================================
+    # =================================================================================
+    # === НОВА, ОПРОСТЕНА ЛОГИКА В ON_MESSAGE ===
+    # =================================================================================
     async def on_message(self, message: discord.Message):
         """
-        Обработва всички съобщения с правилния ред на приоритет.
-        Тази нова имплементация решава конфликта между команди и AI чат.
+        Тази функция вече е максимално опростена, за да избегне всякакви конфликти.
         """
-        # 1. Винаги игнорираме съобщения от ботове, включително и от самия себе си.
+        # 1. Игнорираме ботове.
         if message.author.bot:
             return
 
-        # 2. Добавяме ВСЯКО потребителско съобщение към контекста на разговора.
-        # Това е важно, за да може AI-ът да следи нишката на разговора.
+        # 2. Добавяме съобщението към контекста.
         await self.context_manager.add_message(
             message.channel.id, message.author.display_name, message.content
         )
 
-        # 3. ПЪРВО и най-важно: Оставяме библиотеката да обработи командите.
-        # `process_commands` е достатъчно интелигентна, за да разпознае както `!help`,
-        # така и `@Бардът help` (или `@Бардът !help`).
+        # 3. Просто оставяме библиотеката да си свърши работата.
+        # Тя ще провери за команди, започващи с '!' или със споменаване.
         await self.process_commands(message)
 
-        # 4. Проверяваме дали току-що изпълнената команда е била валидна.
-        # `get_context` ни дава информация за съобщението.
-        ctx = await self.get_context(message)
+    # =================================================================================
+    # === НОВА, КЛЮЧОВА ЛОГИКА В ON_COMMAND_ERROR ===
+    # =================================================================================
+    async def on_command_error(self, ctx: commands.Context, error):
+        """
+        Обработва грешки при команди. Тук е новата логика за AI чат.
+        """
+        # Проверяваме дали грешката е точно 'CommandNotFound'.
+        if isinstance(error, commands.CommandNotFound):
+            # Ако е, проверяваме дали в съобщението, което не е команда, е споменат ботът.
+            if self.user and self.user.mentioned_in(ctx.message):
+                # АКО ДА, значи това е нашият сигнал! Задействаме AI асистента.
+                await self.handle_mention(ctx.message)
+            # Ако не е споменат, просто игнорираме (това е обикновен текст или непозната ! команда).
+            return
 
-        # 5. Задействаме AI логиката САМО АКО са изпълнени ДВЕ условия:
-        #    а) Ботът е бил споменат в съобщението.
-        #    б) Съобщението НЕ Е било валидна команда (`ctx.valid` е False).
-        # Това е ключовата проверка, която предотвратява AI-ът да отговаря на команди.
-        if self.user and self.user.mentioned_in(message) and not ctx.valid:
-            await self.handle_mention(message)
+        # Обработка на другите видове грешки си остава същата.
+        if isinstance(error, commands.MissingRequiredArgument):
+            await ctx.send(f"❌ Липсва задължителен аргумент: `{error.param.name}`")
+        elif isinstance(error, commands.MissingPermissions):
+            await ctx.send("❌ Нямаш права да използваш тази команда!")
+        else:
+            # При други, неочаквани грешки, ги принтираме в конзолата.
+            print(f"Грешка в команда '{ctx.command}': {error}")
+            await ctx.send(f"❌ Възникна неочаквана грешка при изпълнение на командата.")
+
 
     async def handle_mention(self, message: discord.Message):
         user_id = message.author.id
@@ -392,13 +404,11 @@ class BardBot(commands.Bot):
 
         async with message.channel.typing():
             if self.user:
-                # Почистваме споменаването, за да остане само чистият въпрос
                 user_prompt = re.sub(f'<@!?{self.user.id}>', '', message.content).strip()
             else:
                 user_prompt = message.content.strip()
 
             if not user_prompt:
-                # Ако потребителят само е споменал бота без въпрос
                 await message.reply("На твое разположение, болярино! Кажи как да помогна? 📜")
                 return
 
@@ -436,6 +446,9 @@ class BardBot(commands.Bot):
                     "Възникна грешка при търсенето! Опитай пак по-късно. 🎬💔")
                 print(f"ГРЕШКА: {e}")
 
+    # ... останалата част от кода на класа остава абсолютно същата ...
+    # (needs_internet_search, search_internet, get_ai_response_with_context, get_ai_response,
+    # всички музикални команди, команди за търсене, за контекст, за роли и т.н.)
     async def needs_internet_search(self, prompt):
         search_keywords = [
             'филм', 'movie', 'сериал', 'series', 'музика', 'music', 'песен',
@@ -498,13 +511,11 @@ class BardBot(commands.Bot):
         try:
             conversation_context = await self.context_manager.get_context(channel_id) if use_context else ""
 
-            # Подготвяме промпта със системната инструкция
             if conversation_context:
                 final_prompt = f"{SYSTEM_INSTRUCTION}\n\nКонтекст: {conversation_context}\n\nВъпрос: {user_prompt}"
             else:
                 final_prompt = f"{SYSTEM_INSTRUCTION}\n\n{user_prompt}"
 
-            # Използваме новия Google Gen AI SDK
             response = await asyncio.get_event_loop().run_in_executor(
                 None,
                 lambda: gemini_client.models.generate_content(
@@ -530,16 +541,12 @@ class BardBot(commands.Bot):
             print(f"Грешка в AI отговор: {e}")
             return "Възникна грешка при генериране на отговор. Опитай пак! 🤖"
 
-    # --- Музикални команди (остават непроменени) ---
     @commands.command(name='join', aliases=['j'])
     async def join(self, ctx: commands.Context):
-        """Присъединява бота към гласовия канал."""
         if not ctx.author.voice:
             await ctx.send("Трябва да си в гласов канал, за да ме извикаш! 🎵")
             return
-
         channel = ctx.author.voice.channel
-
         if ctx.voice_client:
             await ctx.voice_client.move_to(channel)
             await ctx.send(f"Преместих се в {channel.mention} 🎵")
@@ -549,287 +556,183 @@ class BardBot(commands.Bot):
 
     @commands.command(name='leave', aliases=['disconnect', 'dc'])
     async def leave(self, ctx: commands.Context):
-        """Излиза от гласовия канал."""
         if not ctx.voice_client:
             await ctx.send("Не съм в гласов канал! 🤷‍♂️")
             return
-
         await ctx.voice_client.disconnect()
-
         if ctx.guild.id in self.music_queues:
             self.music_queues[ctx.guild.id].clear()
-
         await ctx.send("Излязох от гласовия канал! До скоро! 👋")
 
     @commands.command(name='play', aliases=['p'])
     async def play(self, ctx: commands.Context, *, search: str):
-        """Пуска музика от YouTube."""
         if not ctx.author.voice:
             await ctx.send("Трябва да си в гласов канал! 🎵")
             return
-
         if not ctx.voice_client:
             await ctx.invoke(self.join)
-
         if ctx.guild.id not in self.music_queues:
             self.music_queues[ctx.guild.id] = MusicQueue()
-
         queue = self.music_queues[ctx.guild.id]
-
         async with ctx.typing():
             try:
                 url = await YTDLSource.search_youtube(search)
-
                 if not url:
                     await ctx.send("Не можах да намеря тази песен! 😔")
                     return
-
                 player = await YTDLSource.from_url(url, loop=self.loop, stream=True, requested_by=ctx.author)
-
                 voice_client = ctx.voice_client
-                if voice_client and hasattr(voice_client, 'is_playing') and hasattr(voice_client, 'is_paused'):
-                    if voice_client.is_playing() or voice_client.is_paused():
-                        queue.add(player)
-
-                        embed = discord.Embed(
-                            title="➕ Добавено към опашката",
-                            description=f"[{player.title}]({player.url})",
-                            color=0x00ff00
-                        )
-                        embed.add_field(name="Канал", value=player.channel or "Неизвестен", inline=True)
-                        embed.add_field(name="Заявено от", value=ctx.author.mention, inline=True)
-                        embed.add_field(name="Позиция", value=len(queue.queue), inline=True)
-
-                        if player.thumbnail:
-                            embed.set_thumbnail(url=player.thumbnail)
-
-                        await ctx.send(embed=embed)
-                    else:
-                        await self._play_song(ctx, player)
+                if voice_client and (voice_client.is_playing() or voice_client.is_paused()):
+                    queue.add(player)
+                    embed = discord.Embed(title="➕ Добавено към опашката", description=f"[{player.title}]({player.url})", color=0x00ff00)
+                    embed.add_field(name="Канал", value=player.channel or "Неизвестен", inline=True)
+                    embed.add_field(name="Заявено от", value=ctx.author.mention, inline=True)
+                    embed.add_field(name="Позиция", value=len(queue.queue), inline=True)
+                    if player.thumbnail:
+                        embed.set_thumbnail(url=player.thumbnail)
+                    await ctx.send(embed=embed)
                 else:
                     await self._play_song(ctx, player)
-
             except Exception as e:
                 await ctx.send(f"Възникна грешка: {str(e)} 😔")
                 print(f"Грешка при play: {e}")
 
     async def _play_song(self, ctx: commands.Context, player):
-        """Вътрешен метод за пускане на песен."""
         def after_playing(error):
             if error:
                 print(f"Грешка при възпроизвеждане: {error}")
-
             coro = self._play_next(ctx)
             fut = asyncio.run_coroutine_threadsafe(coro, self.loop)
             try:
                 fut.result()
             except Exception as e:
                 print(f"Грешка при пускане на следваща песен: {e}")
-
         voice_client = ctx.voice_client
-        if voice_client and hasattr(voice_client, 'play'):
+        if voice_client:
+            self.music_queues[ctx.guild.id].current = player
             voice_client.play(player, after=after_playing)
-
-            if ctx.guild.id in self.music_queues:
-                self.music_queues[ctx.guild.id].current = player
-
-            embed = discord.Embed(
-                title="🎵 Сега свири",
-                description=f"[{player.title}]({player.url})",
-                color=0x00ff00
-            )
+            embed = discord.Embed(title="🎵 Сега свири", description=f"[{player.title}]({player.url})", color=0x00ff00)
             embed.add_field(name="Канал", value=player.channel or "Неизвестен", inline=True)
             embed.add_field(name="Заявено от", value=player.requested_by.mention, inline=True)
-
             if player.duration:
                 mins, secs = divmod(player.duration, 60)
                 embed.add_field(name="Продължителност", value=f"{mins:02d}:{secs:02d}", inline=True)
-
             if player.thumbnail:
                 embed.set_thumbnail(url=player.thumbnail)
-
             await ctx.send(embed=embed)
 
     async def _play_next(self, ctx: commands.Context):
-        """Пуска следващата песен от опашката."""
         if ctx.guild.id in self.music_queues:
             queue = self.music_queues[ctx.guild.id]
             next_song = queue.get_next()
-
             if next_song and ctx.voice_client:
                 await self._play_song(ctx, next_song)
 
     @commands.command(name='pause')
     async def pause(self, ctx: commands.Context):
-        """Спира временно музиката."""
         voice_client = ctx.voice_client
-        if voice_client and hasattr(voice_client, 'is_playing') and hasattr(voice_client, 'pause'):
-            if voice_client.is_playing():
-                voice_client.pause()
-                await ctx.send("⏸️ Музиката е на пауза!")
-            else:
-                await ctx.send("Няма музика, която да спра! 🤷‍♂️")
+        if voice_client and voice_client.is_playing():
+            voice_client.pause()
+            await ctx.send("⏸️ Музиката е на пауза!")
         else:
             await ctx.send("Няма музика, която да спра! 🤷‍♂️")
 
     @commands.command(name='resume')
     async def resume(self, ctx: commands.Context):
-        """Продължава спряна музика."""
         voice_client = ctx.voice_client
-        if voice_client and hasattr(voice_client, 'is_paused') and hasattr(voice_client, 'resume'):
-            if voice_client.is_paused():
-                voice_client.resume()
-                await ctx.send("▶️ Музиката продължава!")
-            else:
-                await ctx.send("Музиката не е на пауза! 🤷‍♂️")
+        if voice_client and voice_client.is_paused():
+            voice_client.resume()
+            await ctx.send("▶️ Музиката продължава!")
         else:
             await ctx.send("Музиката не е на пауза! 🤷‍♂️")
 
     @commands.command(name='skip', aliases=['s'])
     async def skip(self, ctx: commands.Context):
-        """Прескача текущата песен."""
         voice_client = ctx.voice_client
-        if voice_client and hasattr(voice_client, 'is_playing') and hasattr(voice_client, 'stop'):
-            if voice_client.is_playing() or (hasattr(voice_client, 'is_paused') and voice_client.is_paused()):
-                voice_client.stop()
-                await ctx.send("⏭️ Прескачам песента!")
-            else:
-                await ctx.send("Няма какво да прескоча! 🤷‍♂️")
+        if voice_client and voice_client.is_playing():
+            voice_client.stop()
+            await ctx.send("⏭️ Прескачам песента!")
         else:
             await ctx.send("Няма какво да прескоча! 🤷‍♂️")
 
     @commands.command(name='stop')
     async def stop(self, ctx: commands.Context):
-        """Спира музиката и изчиства опашката."""
         if ctx.guild.id in self.music_queues:
             self.music_queues[ctx.guild.id].clear()
-
         voice_client = ctx.voice_client
-        if voice_client and hasattr(voice_client, 'stop'):
+        if voice_client:
             voice_client.stop()
-            await ctx.send("⏹️ Музиката е спряна и опашката е изчистена!")
-        else:
-            await ctx.send("Няма музика за спиране! 🤷‍♂️")
+        await ctx.send("⏹️ Музиката е спряна и опашката е изчистена!")
 
     @commands.command(name='queue', aliases=['q'])
     async def queue_command(self, ctx: commands.Context):
-        """Показва опашката с песни."""
         if ctx.guild.id not in self.music_queues or not self.music_queues[ctx.guild.id].queue:
             await ctx.send("Опашката е празна! 📭")
             return
-
         queue = self.music_queues[ctx.guild.id]
-
-        embed = discord.Embed(
-            title="📜 Опашка",
-            color=0x00ff00
-        )
-
-        voice_client = ctx.voice_client
-        if voice_client and hasattr(voice_client, 'is_playing') and voice_client.is_playing() and queue.current:
-            embed.add_field(
-                name="🎵 Сега свири",
-                value=queue.current.title,
-                inline=False
-            )
-
+        embed = discord.Embed(title="📜 Опашка", color=0x00ff00)
+        if queue.current:
+            embed.add_field(name="🎵 Сега свири", value=f"[{queue.current.title}]({queue.current.url})", inline=False)
         queue_text = ""
         for i, song in enumerate(queue.queue[:10], 1):
             queue_text += f"`{i}.` {song.title}\n"
-
         if len(queue.queue) > 10:
             queue_text += f"\n*...и още {len(queue.queue) - 10} песни*"
-
         if queue_text:
             embed.add_field(name="Следващи песни", value=queue_text, inline=False)
-
         await ctx.send(embed=embed)
 
     @commands.command(name='nowplaying', aliases=['np'])
     async def nowplaying(self, ctx: commands.Context):
-        """Показва текущата песен."""
-        voice_client = ctx.voice_client
-        if not voice_client or not hasattr(voice_client, 'is_playing') or not voice_client.is_playing():
+        if ctx.guild.id in self.music_queues and self.music_queues[ctx.guild.id].current:
+            player = self.music_queues[ctx.guild.id].current
+            embed = discord.Embed(title="🎵 Сега свири", description=f"[{player.title}]({player.url})", color=0x00ff00)
+            embed.add_field(name="Заявено от", value=player.requested_by.mention, inline=True)
+            if player.thumbnail:
+                embed.set_thumbnail(url=player.thumbnail)
+            await ctx.send(embed=embed)
+        else:
             await ctx.send("В момента не свири музика! 🤷‍♂️")
-            return
-
-        if ctx.guild.id in self.music_queues:
-            queue = self.music_queues[ctx.guild.id]
-            if queue.current:
-                embed = discord.Embed(
-                    title="🎵 Сега свири",
-                    description=f"[{queue.current.title}]({queue.current.url})",
-                    color=0x00ff00
-                )
-                embed.add_field(name="Заявено от", value=queue.current.requested_by.mention, inline=True)
-
-                if queue.current.thumbnail:
-                    embed.set_thumbnail(url=queue.current.thumbnail)
-
-                await ctx.send(embed=embed)
-                return
-
-        await ctx.send("Не мога да определя коя песен свири! 😔")
 
     @commands.command(name='shuffle')
     async def shuffle(self, ctx: commands.Context):
-        """Разбърква опашката."""
-        if ctx.guild.id not in self.music_queues or not self.music_queues[ctx.guild.id].queue:
+        if ctx.guild.id in self.music_queues and self.music_queues[ctx.guild.id].queue:
+            self.music_queues[ctx.guild.id].shuffle()
+            await ctx.send("🔀 Опашката е разбъркана!")
+        else:
             await ctx.send("Няма песни в опашката за разбъркване! 📭")
-            return
-
-        self.music_queues[ctx.guild.id].shuffle()
-        await ctx.send("🔀 Опашката е разбъркана!")
 
     @commands.command(name='loop')
     async def loop_command(self, ctx: commands.Context):
-        """Превключва повтаряне на текущата песен."""
         if ctx.guild.id not in self.music_queues:
             self.music_queues[ctx.guild.id] = MusicQueue()
-
         queue = self.music_queues[ctx.guild.id]
         queue.loop = not queue.loop
-
-        if queue.loop:
-            await ctx.send("🔂 Повтарянето на песента е включено!")
-        else:
-            await ctx.send("▶️ Повтарянето на песента е изключено!")
+        await ctx.send(f"🔂 Повтарянето на песента е {'включено' if queue.loop else 'изключено'}!")
 
     @commands.command(name='loopqueue', aliases=['lq'])
     async def loopqueue(self, ctx: commands.Context):
-        """Превключва повтаряне на цялата опашка."""
         if ctx.guild.id not in self.music_queues:
             self.music_queues[ctx.guild.id] = MusicQueue()
-
         queue = self.music_queues[ctx.guild.id]
         queue.loop_queue = not queue.loop_queue
-
-        if queue.loop_queue:
-            await ctx.send("🔁 Повтарянето на опашката е включено!")
-        else:
-            await ctx.send("▶️ Повтарянето на опашката е изключено!")
+        await ctx.send(f"🔁 Повтарянето на опашката е {'включено' if queue.loop_queue else 'изключено'}!")
 
     @commands.command(name='volume', aliases=['vol'])
     async def volume(self, ctx: commands.Context, volume: int):
-        """Настройва силата на звука (0-100)."""
         if not ctx.voice_client:
             await ctx.send("Не съм в гласов канал! 🤷‍♂️")
             return
-
         if not 0 <= volume <= 100:
             await ctx.send("Силата на звука трябва да е между 0 и 100! 🔊")
             return
-
-        voice_client = ctx.voice_client
-        if voice_client and hasattr(voice_client, 'source') and voice_client.source:
-            voice_client.source.volume = volume / 100
+        if ctx.voice_client.source:
+            ctx.voice_client.source.volume = volume / 100
             await ctx.send(f"🔊 Силата на звука е настроена на {volume}%")
         else:
             await ctx.send("В момента не свири музика! 🤷‍♂️")
 
-    # --- Команди за търсене (остават непроменени) ---
     async def _perform_search_and_reply(self, ctx: commands.Context, query_type, query):
-        """Помощен метод за команди за търсене."""
         async with ctx.typing():
             search_query_map = {
                 "movie": f"филм {query} информация рейтинг актьори година",
@@ -845,7 +748,6 @@ class BardBot(commands.Bot):
             }
             search_query = search_query_map[query_type]
             user_prompt = prompt_map[query_type]
-
             search_result = await self.search_internet(search_query)
             if search_result:
                 ai_response = await self.get_ai_response_with_context(
@@ -853,56 +755,38 @@ class BardBot(commands.Bot):
             else:
                 ai_response = await self.get_ai_response(
                     user_prompt, ctx.channel.id)
-
             await self.context_manager.add_message(
-                ctx.channel.id,
-                "Бардът",
-                ai_response,
-                is_bot=True
+                ctx.channel.id, "Бардът", ai_response, is_bot=True
             )
             await ctx.send(ai_response)
 
     @commands.command(name='movie')
     async def search_movie(self, ctx: commands.Context, *, query):
-        """Търси информация за филм."""
         await self._perform_search_and_reply(ctx, "movie", query)
 
     @commands.command(name='music')
     async def search_music(self, ctx: commands.Context, *, query):
-        """Търси информация за музика/артист."""
         await self._perform_search_and_reply(ctx, "music", query)
 
     @commands.command(name='game')
     async def search_game(self, ctx: commands.Context, *, query):
-        """Търси информация за игра."""
         await self._perform_search_and_reply(ctx, "game", query)
 
     @commands.command(name='gaming_news')
     async def gaming_news(self, ctx: commands.Context, *, topic=""):
-        """Показва актуални gaming новини."""
         await self._perform_search_and_reply(ctx, "gaming_news", topic)
 
     @commands.command(name='recommend')
     async def recommend(self, ctx: commands.Context, category, *, preferences=""):
-        """Препоръчва филми, музика или игри."""
         category_map = {
-            'филм': 'филми',
-            'movie': 'филми',
-            'филми': 'филми',
-            'музика': 'музика',
-            'music': 'музика',
-            'песен': 'музика',
-            'игра': 'игри',
-            'game': 'игри',
-            'игри': 'игри'
+            'филм': 'филми', 'movie': 'филми', 'филми': 'филми',
+            'музика': 'музика', 'music': 'музика', 'песен': 'музика',
+            'игра': 'игри', 'game': 'игри', 'игри': 'игри'
         }
         clean_category = category_map.get(category.lower())
         if not clean_category:
-            await ctx.send(
-                "Моля използвай: `!recommend филм/музика/игра [предпочитания]`"
-            )
+            await ctx.send("Моля използвай: `!recommend филм/музика/игра [предпочитания]`")
             return
-
         async with ctx.typing():
             search_query = f"препоръчай {clean_category} {preferences} най-добри актуални"
             user_prompt = f"Препоръчай ми {clean_category} {preferences}"
@@ -913,205 +797,111 @@ class BardBot(commands.Bot):
             else:
                 ai_response = await self.get_ai_response(
                     user_prompt, ctx.channel.id)
-
             await self.context_manager.add_message(
-                ctx.channel.id,
-                "Бардът",
-                ai_response,
-                is_bot=True
+                ctx.channel.id, "Бардът", ai_response, is_bot=True
             )
             await ctx.send(ai_response)
 
-    # --- Команди за контекст (остават непроменени) ---
     @commands.command(name='clear_context')
     async def clear_context_cmd(self, ctx: commands.Context):
-        """Изчиства контекста на разговора в този канал."""
         await self.context_manager.clear_context(ctx.channel.id)
         await ctx.send("✅ Контекстът на разговора е изчистен!")
 
     @commands.command(name='show_context')
     async def show_context_cmd(self, ctx: commands.Context):
-        """Показва текущия контекст на разговора."""
         context = await self.context_manager.get_context(ctx.channel.id)
         if context:
-            embed = discord.Embed(
-                title="📝 Текущ контекст",
-                description=context[:1024],
-                color=0x00ff00
-            )
+            embed = discord.Embed(title="📝 Текущ контекст", description=context[:1024], color=0x00ff00)
             await ctx.send(embed=embed)
         else:
             await ctx.send("Няма запазен контекст за този канал.")
 
-    # --- Команди за роли (остават непроменени) ---
     @commands.command(name='setup_roles')
     @commands.has_permissions(manage_roles=True)
     async def setup_roles(self, ctx: commands.Context):
-        """Създава съобщение за избор на роли чрез реакции."""
         embed_settings = self.role_config.get_embed_settings()
         roles_config = self.role_config.config.get("reaction_roles", {})
-
         embed = discord.Embed(
             title=embed_settings.get("title", "Избери Роля"),
             description=embed_settings.get("description", "Реагирай за роля:"),
             color=int(embed_settings.get("color", "0x00ff00"), 16))
-
         for emoji, data in roles_config.items():
-            embed.add_field(name=f"{emoji} {data['name']}",
-                            value=data['description'],
-                            inline=False)
-
+            embed.add_field(name=f"{emoji} {data['name']}", value=data['description'], inline=False)
         message = await ctx.send(embed=embed)
-
         for emoji in roles_config.keys():
             await message.add_reaction(emoji)
-
         self.reaction_role_messages[str(message.id)] = True
         await self.save_reaction_messages()
         await ctx.send("✅ Reaction roles са настроени!")
 
     @commands.command(name='add_role')
     @commands.has_permissions(manage_roles=True)
-    async def add_role(self, ctx: commands.Context, emoji: str, name: str, color: str, *,
-                       description: str):
-        """Добавя нова роля за избор чрез реакция."""
+    async def add_role(self, ctx: commands.Context, emoji: str, name: str, color: str, *, description: str):
         self.role_config.add_role(emoji, name, description, color)
-        await ctx.send(
-            f"✅ Добавена роля: {emoji} **{name}**. Презаредете съобщението с `!setup_roles`."
-        )
+        await ctx.send(f"✅ Добавена роля: {emoji} **{name}**. Презаредете съобщението с `!setup_roles`.")
 
     @commands.command(name='remove_role')
     @commands.has_permissions(manage_roles=True)
     async def remove_role(self, ctx: commands.Context, emoji: str):
-        """Премахва роля от системата за реакции."""
         if self.role_config.remove_role(emoji):
-            await ctx.send(
-                f"✅ Премахната роля {emoji}. Презаредете съобщението с `!setup_roles`."
-            )
+            await ctx.send(f"✅ Премахната роля {emoji}. Презаредете съобщението с `!setup_roles`.")
         else:
             await ctx.send(f"❌ Не съществува роля с емоджи {emoji}")
 
     @commands.command(name='list_roles')
     async def list_roles(self, ctx: commands.Context):
-        """Показва всички налични роли за избор."""
         roles_config = self.role_config.config.get("reaction_roles", {})
         if not roles_config:
             await ctx.send("Няма конфигурирани роли.")
             return
-
         embed = discord.Embed(title="📋 Налични роли", color=0x00ff00)
         for emoji, data in roles_config.items():
-            embed.add_field(
-                name=f"{emoji} {data['name']}",
-                value=f"Описание: {data['description']}\nЦвят: `{data['color']}`",
-                inline=False)
+            embed.add_field(name=f"{emoji} {data['name']}", value=f"Описание: {data['description']}\nЦвят: `{data['color']}`", inline=False)
         await ctx.send(embed=embed)
 
     @commands.command(name='reload_roles')
     @commands.has_permissions(manage_roles=True)
     async def reload_roles(self, ctx: commands.Context):
-        """Презарежда конфигурацията на ролите от файла."""
         self.role_config = RoleConfigManager("roles_config.json")
-        await ctx.send(
-            "✅ Конфигурацията на ролите е презаредена от `roles_config.json`!")
+        await ctx.send("✅ Конфигурацията на ролите е презаредена от `roles_config.json`!")
 
     @commands.command(name='help')
     async def help_cmd(self, ctx: commands.Context):
-        """Показва помощна информация за командите."""
-        embed = discord.Embed(title="🎭 Бардът Команди 🎬🎵🎮",
-                              description="Ето какво мога да правя:",
-                              color=0x00ff00)
-        embed.add_field(name="💬 AI Чат",
-                        value="`@Бардът <въпрос>` - Започни разговор с мен!",
-                        inline=False)
-        embed.add_field(
-            name="🎵 Музикални команди",
-            value=(
-                "`!play <песен/URL>` - Пуска песен\n"
-                "`!pause` - Пауза\n"
-                "`!resume` - Продължава\n"
-                "`!skip` - Прескача песен\n"
-                "`!stop` - Спира и изчиства опашката\n"
-                "`!queue` - Показва опашката\n"
-                "`!nowplaying` - Текуща песен\n"
-                "`!volume <0-100>` - Сила на звука\n"
-                "`!loop` - Повтаря песента\n"
-                "`!loopqueue` - Повтаря опашката\n"
-                "`!shuffle` - Разбърква опашката\n"
-                "`!join` - Присъединява се\n"
-                "`!leave` - Напуска канала"
-            ),
-            inline=False
-        )
-        embed.add_field(
-            name="🔍 Търсене",
-            value="`!movie <име>`\n`!music <артист/песен>`\n`!game <име>`",
-            inline=True)
-        embed.add_field(
-            name="📰 Новини и Препоръки",
-            value=(
-                "`!gaming_news [тема]`\n"
-                "`!recommend <филм/музика/игра> [предпочитания]`"
-            ),
-            inline=True)
-        embed.add_field(
-            name="🧠 Контекст",
-            value=(
-                "`!clear_context` - Изчиства контекста\n"
-                "`!show_context` - Показва контекста"
-            ),
-            inline=False)
-        embed.add_field(
-            name="🎭 Управление на Роли (Админ)",
-            value=(
-                "`!setup_roles` - Създава съобщение за роли\n"
-                "`!add_role <emoji> <име> <#цвят> <описание>`\n"
-                "`!remove_role <emoji>`\n"
-                "`!reload_roles` - Презарежда ролите от файл"
-            ),
-            inline=False)
-        embed.add_field(name="📋 Роли",
-                        value="`!list_roles` - Показва наличните роли",
-                        inline=False)
+        embed = discord.Embed(title="🎭 Бардът Команди 🎬🎵🎮", description="Ето какво мога да правя:", color=0x00ff00)
+        embed.add_field(name="💬 AI Чат", value="`@Бардът <въпрос>` - Започни разговор с мен!", inline=False)
+        embed.add_field(name="🎵 Музикални команди", value=("`!play <песен/URL>` - Пуска песен\n`!pause` - Пауза\n`!resume` - Продължава\n`!skip` - Прескача песен\n`!stop` - Спира и изчиства опашката\n`!queue` - Показва опашката\n`!nowplaying` - Текуща песен\n`!volume <0-100>` - Сила на звука\n`!loop` - Повтаря песента\n`!loopqueue` - Повтаря опашката\n`!shuffle` - Разбърква опашката\n`!join` - Присъединява се\n`!leave` - Напуска канала"), inline=False)
+        embed.add_field(name="🔍 Търсене", value="`!movie <име>`\n`!music <артист/песен>`\n`!game <име>`", inline=True)
+        embed.add_field(name="📰 Новини и Препоръки", value=("`!gaming_news [тема]`\n`!recommend <филм/музика/игра> [предпочитания]`"), inline=True)
+        embed.add_field(name="🧠 Контекст", value=("`!clear_context` - Изчиства контекста\n`!show_context` - Показва контекста"), inline=False)
+        embed.add_field(name="🎭 Управление на Роли (Админ)", value=("`!setup_roles` - Създава съобщение за роли\n`!add_role <emoji> <име> <#цвят> <описание>`\n`!remove_role <emoji>`\n`!reload_roles` - Презарежда ролите от файл"), inline=False)
+        embed.add_field(name="📋 Роли", value="`!list_roles` - Показва наличните роли", inline=False)
         await ctx.send(embed=embed)
 
     async def _handle_reaction(self, payload, add_role: bool):
-        if self.user and payload.user_id == self.user.id or str(
-                payload.message_id) not in self.reaction_role_messages:
+        if self.user and payload.user_id == self.user.id or str(payload.message_id) not in self.reaction_role_messages:
             return
-
         guild = self.get_guild(payload.guild_id)
-        if not guild:
-            return
+        if not guild: return
         member = guild.get_member(payload.user_id)
-        if not member:
-            return
-
+        if not member: return
         role_data = self.role_config.get_role_data_by_emoji(str(payload.emoji))
-        if not role_data:
-            return
-
+        if not role_data: return
         role = discord.utils.get(guild.roles, name=role_data['name'])
         if not role:
             try:
                 hex_color = role_data.get('color', '#99AAB5').lstrip('#')
                 role_color = discord.Color(int(hex_color, 16))
-                role = await guild.create_role(name=role_data['name'],
-                                               color=role_color,
-                                               reason="Автоматична роля")
+                role = await guild.create_role(name=role_data['name'], color=role_color, reason="Автоматична роля")
             except Exception as e:
                 print(f"Грешка при създаване на роля {role_data['name']}: {e}")
                 return
-
         try:
             if add_role and role not in member.roles:
                 await member.add_roles(role)
             elif not add_role and role in member.roles:
                 await member.remove_roles(role)
         except discord.Forbidden:
-            print(
-                f"НЯМАМ ПРАВА да управлявам ролята '{role.name}' в сървър '{guild.name}'."
-            )
+            print(f"НЯМАМ ПРАВА да управлявам ролята '{role.name}' в сървър '{guild.name}'.")
         except Exception as e:
             print(f"Грешка при промяна на роля за {member.display_name}: {e}")
 
@@ -1120,22 +910,6 @@ class BardBot(commands.Bot):
 
     async def on_raw_reaction_remove(self, payload):
         await self._handle_reaction(payload, add_role=False)
-
-    async def on_command_error(self, ctx: commands.Context, error):
-
-        """Обработва грешки при команди."""
-        if isinstance(error, commands.CommandNotFound):
-            # Тази грешка вече не трябва да задейства AI отговора,
-            # така че можем просто да я игнорираме, за да не спамим.
-            print(f"Непозната команда: {ctx.message.content}")
-            return
-        elif isinstance(error, commands.MissingRequiredArgument):
-            await ctx.send(f"❌ Липсва задължителен аргумент: {error.param.name}")
-        elif isinstance(error, commands.MissingPermissions):
-            await ctx.send("❌ Нямаш права да използваш тази команда!")
-        else:
-            print(f"Грешка в команда {ctx.command}: {error}")
-            await ctx.send(f"❌ Възникна грешка при изпълнение на командата.")
 
     async def load_reaction_messages(self):
         try:

@@ -1,0 +1,19 @@
+# Тайни: истинските ключове стоят само локално
+.env
+.env.*
+!.env.example
+
+# Python кеш и виртуални среди
+__pycache__/
+*.pyc
+venv/
+.venv/
+
+# Логове
+*.log
+
+# Системни файлове и редактори
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
